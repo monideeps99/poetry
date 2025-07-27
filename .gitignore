@@ -65,4 +65,5 @@ pids/
 Thumbs.db
 ehthumbs.db
 
-output/
+# Ignore output directory
+story_output/

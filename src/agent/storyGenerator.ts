@@ -1,7 +1,7 @@
 import { AGENT_CONFIG } from '../config/agentConfig';
 import { StorySettings, Story, Act, Chapter, Character } from '../types/storyTypes';
-import { saveJSON, saveMarkdown } from './fileManager';
-import { Agent, run } from '@openai/agents';
+import { saveJSON, saveMarkdown, loadJSON } from './fileManager';
+import { Agent, run, withTrace } from '@openai/agents';
 import { jsonrepair } from 'jsonrepair';
 
 const agent = new Agent({
@@ -18,6 +18,10 @@ async function agentComplete(prompt: string): Promise<string> {
 function extractJSON(text: string): string | null {
   const match = text.match(/\{[\s\S]*\}/);
   return match ? match[0] : null;
+}
+
+function slugify(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 }
 
 export async function generateStoryIdeas(settings: StorySettings): Promise<string[]> {
@@ -61,8 +65,8 @@ export async function generateActsChaptersOutlines(plot: string, characters: Cha
   }
 }
 
-export async function saveOutlineJSON(acts: Act[]) {
-  await saveJSON('outline.json', acts);
+export async function saveOutlineJSON(acts: Act[], storyName: string) {
+  await saveJSON(storyName, 'outline.json', acts);
 }
 
 // Utility to extract the last paragraph from a markdown string
@@ -82,52 +86,55 @@ export async function writeChapters(
   acts: Act[],
   plot: string,
   characters: Character[],
-  settings: StorySettings
+  settings: StorySettings,
+  storyName: string
 ) {
   let previousChapterSummary = '';
   for (const [actIdx, act] of acts.entries()) {
+    console.log(`\n  Writing Act ${actIdx + 1}: ${act.title}`);
     for (const [chIdx, chapter] of act.chapters.entries()) {
       const chapterFile = `Act${actIdx + 1}_Chapter${chIdx + 1}_${chapter.title.replace(/[^a-zA-Z0-9]/g, '_')}.md`;
+      console.log(`    Writing Chapter ${chIdx + 1}: ${chapter.title}`);
       let writtenParts: string[] = [];
       let previousPartSummary = previousChapterSummary;
       for (const [outlineIdx, outlineBullet] of chapter.outlines.entries()) {
-        // Build the prompt for this part
+        console.log(`      Expanding Part ${outlineIdx + 1}: ${outlineBullet.slice(0, 60)}...`);
         const prompt = `You are writing a novel.\n\nOverall plot: ${plot}\nMain characters: ${JSON.stringify(characters)}\nThemes: ${settings.themes.join(', ')}\n\nThis is Act ${actIdx + 1}, Chapter ${chIdx + 1}: \"${chapter.title}\"\nChapter outline:\n${chapter.outlines.map((b, i) => `- ${b}`).join('\n')}\n\nWhat has been written so far (summary or last paragraph):\n${previousPartSummary}\n\nExpand the next part of the story, based on this outline bullet:\n${outlineBullet}\n\nContinue the story naturally, ensuring continuity and character consistency. Avoid repetition. Write in a novelistic style with dialogue and character development. Output only the next part.`;
         const part = await agentComplete(prompt);
-        // Append part to chapter file
-        await saveMarkdown(chapterFile, `\n\n## Part ${outlineIdx + 1}: ${outlineBullet}\n\n${part}\n`, true);
+        await saveMarkdown(storyName, chapterFile, `\n\n## Part ${outlineIdx + 1}: ${outlineBullet}\n\n${part}\n`, true);
         writtenParts.push(part);
-        // Update previousPartSummary for next bullet
         previousPartSummary = getLastParagraph(part);
       }
-      // After chapter, generate a summary for next chapter context
       const fullChapterText = writtenParts.join('\n\n');
       previousChapterSummary = await summarizeText(fullChapterText);
+      console.log(`    Chapter ${chIdx + 1} complete.`);
     }
   }
 }
 
 export async function runFullStoryPipeline(settings: StorySettings) {
-  const ideas = await generateStoryIdeas(settings);
-  console.log("Story ideas generated", ideas);
-  const bestIdea = await selectBestIdea(ideas);
-  console.log("Best idea selected", bestIdea);
-
-  const { plot, characters } = await generatePlotAndCharacters(settings, bestIdea);
-  console.log("Plot and characters generated", plot, characters);
-
-  const acts = await generateActsChaptersOutlines(plot, characters, settings);
-  console.log("Acts and chapters generated", acts);
-
-  await saveOutlineJSON(acts);
-  console.log("Outlines saved");
-
-  await writeChapters(acts, plot, characters, settings);
-  console.log("Chapters written");
-
-  const story: Story = { settings, plot, characters, acts };
-  await saveJSON('story.json', story);
-  console.log("Story saved");
-
-  return story;
+  return await withTrace('Novel Generation Workflow', async () => {
+    console.log("\n=== AI Novel Generation Started ===\n");
+    const ideas = await generateStoryIdeas(settings);
+    console.log("[1/6] Story ideas generated.");
+    ideas.forEach((idea, idx) => console.log(`  Idea ${idx + 1}: ${idea.slice(0, 80)}...`));
+    const bestIdea = await selectBestIdea(ideas);
+    console.log(`\n[2/6] Best idea selected: ${bestIdea.slice(0, 100)}...`);
+    const { plot, characters } = await generatePlotAndCharacters(settings, bestIdea);
+    console.log("[3/6] Plot and characters generated.");
+    console.log("  Plot:", plot.slice(0, 120) + (plot.length > 120 ? '...' : ''));
+    console.log("  Characters:", characters.map(c => c.name).join(', '));
+    const acts = await generateActsChaptersOutlines(plot, characters, settings);
+    console.log("[4/6] Acts and chapters generated.");
+    acts.forEach((act, i) => console.log(`  Act ${i + 1}: ${act.title} (${act.chapters.length} chapters)`));
+    const storyName = slugify(bestIdea.split(' ').slice(0, 6).join(' ')) || slugify(settings.genre + '-' + settings.themes.join('-'));
+    await saveOutlineJSON(acts, storyName);
+    console.log(`[5/6] Outline saved to story_output/${storyName}/outline.json`);
+    await writeChapters(acts, plot, characters, settings, storyName);
+    console.log(`[6/6] Chapters written to story_output/${storyName}/`);
+    const story: Story = { settings, plot, characters, acts };
+    await saveJSON(storyName, 'story.json', story);
+    console.log(`\n=== Novel generation complete! Story saved to story_output/${storyName}/story.json ===\n`);
+    return story;
+  });
 }
