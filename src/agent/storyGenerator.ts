@@ -1,13 +1,25 @@
-import { AGENT_CONFIG } from '../config/agentConfig';
+import { OpenAI } from 'openai';
+import { AGENT_CONFIG, getModelConfig } from '../config/agentConfig';
 import { StorySettings, Story, Act, Chapter, Character } from '../types/storyTypes';
 import { saveJSON, saveMarkdown, loadJSON } from './fileManager';
-import { Agent, run, withTrace } from '@openai/agents';
+import { Agent, run, withTrace, OpenAIChatCompletionsModel } from '@openai/agents';
 import { jsonrepair } from 'jsonrepair';
+
+// Dynamic model/client selection
+const modelConfig = getModelConfig();
+let agentModel: any;
+
+if (modelConfig.provider === 'gemini') {
+  const geminiClient = new OpenAI({ baseURL: modelConfig.baseURL, apiKey: modelConfig.apiKey });
+  agentModel = new OpenAIChatCompletionsModel(geminiClient, modelConfig.model);
+} else {
+  agentModel = modelConfig.model; // e.g., 'gpt-4o'
+}
 
 const agent = new Agent({
   name: 'NovelWriter',
   instructions: 'You are a creative and engaging novelist AI. You write feature-length novels with strong character development, natural dialogue, and immersive world-building. Avoid common AI phrases and repetitiveness. Output acts, chapters, and outlines in JSON as specified. Write chapters in markdown.',
-  model: AGENT_CONFIG.model,
+  model: agentModel,
 });
 
 async function agentComplete(prompt: string): Promise<string> {
